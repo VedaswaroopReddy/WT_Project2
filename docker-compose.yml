@@ -1,0 +1,110 @@
+version: '3.9'
+
+services:
+  # =============================================
+  # Frontend — React/Vite production build
+  # =============================================
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - api
+    networks:
+      - gssp-network
+    restart: unless-stopped
+
+  # =============================================
+  # Backend — FastAPI Python API
+  # =============================================
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.api
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=${DATABASE_URL}
+      - REDIS_URL=${REDIS_URL}
+      - SECRET_KEY=${SECRET_KEY}
+      - SPACETRACK_USER=${SPACETRACK_USER}
+      - SPACETRACK_PASS=${SPACETRACK_PASS}
+      - F107_API_KEY=${F107_API_KEY}
+      - ENVIRONMENT=production
+    depends_on:
+      - db
+      - redis
+    networks:
+      - gssp-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # =============================================
+  # Database — PostgreSQL 15 + PostGIS 3.3
+  # =============================================
+  db:
+    image: postgis/postgis:15-3.3
+    environment:
+      - POSTGRES_DB=gssp
+      - POSTGRES_USER=${DB_USER}
+      - POSTGRES_PASSWORD=${DB_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backend/db/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    networks:
+      - gssp-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d gssp"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # =============================================
+  # Cache — Redis 7
+  # =============================================
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - gssp-network
+    restart: unless-stopped
+    command: redis-server --save 60 1 --loglevel warning
+
+  # =============================================
+  # Nginx — Reverse Proxy
+  # =============================================
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+      - ./nginx/logs:/var/log/nginx
+    depends_on:
+      - frontend
+      - api
+    networks:
+      - gssp-network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  gssp-network:
+    driver: bridge
